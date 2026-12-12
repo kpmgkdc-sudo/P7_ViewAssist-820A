@@ -1,4 +1,4 @@
-name: Build Compatible APK for 820A
+name: Build Fixed APK for 820A
 
 on:
   workflow_dispatch:
@@ -20,32 +20,35 @@ jobs:
         run: |
           yes | ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager "platforms;android-28" "build-tools;28.0.3"
 
-      - name: Compile and Package APK
+      - name: Patch Manifest and Build APK
         run: |
           set -e
           ANDROID_JAR="${ANDROID_HOME}/platforms/android-28/android.jar"
           BUILD_TOOLS="${ANDROID_HOME}/build-tools/28.0.3"
 
-          echo "=== 检查 AndroidManifest.xml ==="
+          # 自动移除 Android 9 (820A) 不支持的 foregroundServiceType 属性，解决解析失败
+          sed -i 's/android:foregroundServiceType="[^"]*"//g' AndroidManifest.xml
+
+          echo "=== 修复后的 AndroidManifest.xml ==="
           cat AndroidManifest.xml
 
           mkdir -p build/gen build/obj build/apk
 
-          # 1. 使用 API 28 的 aapt 编译资源
+          # 1. 使用 API 28 编译资源
           "$BUILD_TOOLS/aapt" package -f -m \
             -J build/gen \
             -M AndroidManifest.xml \
             -S res \
             -I "$ANDROID_JAR"
 
-          # 2. 编译 Java 源码（严格输出 Java 8 字节码）
+          # 2. 编译 Java 源码
           find src build/gen -name "*.java" > sources.txt
           LIBS=$(find . -name "*.jar" | tr '\n' ':')
           javac -encoding UTF-8 -source 1.8 -target 1.8 \
             -cp "$ANDROID_JAR:$LIBS" \
             -d build/obj @sources.txt
 
-          # 3. 转换为兼容 Android 9 的 classes.dex（指定 min-api 26）
+          # 3. 转换为兼容 Android 9 的 classes.dex
           CLASS_FILES=$(find build/obj -name "*.class")
           if [ -n "$LIBS" ]; then
             JAR_FILES=$(find . -name "*.jar")
@@ -54,7 +57,7 @@ jobs:
             "$BUILD_TOOLS/d8" --min-api 26 --lib "$ANDROID_JAR" --output build/apk $CLASS_FILES
           fi
 
-          # 4. 打包并写入 classes.dex
+          # 4. 打包并加入 classes.dex
           "$BUILD_TOOLS/aapt" package -f \
             -M AndroidManifest.xml \
             -S res \
@@ -62,20 +65,20 @@ jobs:
             -F build/apk/unsigned.apk
           cd build/apk && zip -u unsigned.apk classes.dex && cd ../..
 
-          # 5. 对齐并使用 V1+V2 双重签名（老款 Android 9 车机必须开启 V1 签名）
+          # 5. 对齐并启用 V1+V2 签名
           "$BUILD_TOOLS/zipalign" -f -p 4 build/apk/unsigned.apk build/apk/aligned.apk
           keytool -genkey -v -keystore debug.keystore -storepass android \
             -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
             -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           "$BUILD_TOOLS/apksigner" sign --v1-signing-enabled true --v2-signing-enabled true \
             --ks debug.keystore --ks-pass pass:android \
-            --out P7_ViewAssist_820A_API28.apk build/apk/aligned.apk
+            --out P7_ViewAssist_820A_Fixed.apk build/apk/aligned.apk
 
-          # 6. 验证生成的 APK 包信息
-          "$BUILD_TOOLS/aapt" dump badging P7_ViewAssist_820A_API28.apk | head -n 15
+          echo "=== 打包成功！ ==="
+          ls -lh P7_ViewAssist_820A_Fixed.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: P7-ViewAssist-820A-API28
-          path: P7_ViewAssist_820A_API28.apk
+          name: P7-ViewAssist-820A-Fixed
+          path: P7_ViewAssist_820A_Fixed.apk

@@ -1,4 +1,4 @@
-name: Build Final Compatible APK for 820A
+name: Build True 820A Branch APK
 
 on:
   workflow_dispatch:
@@ -16,73 +16,78 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Install Android 9 Build-Tools and API 34 Platform
+      - name: Install Android 9 (API 28) SDK
         run: |
-          yes | ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "platforms;android-28" "build-tools;28.0.3"
+          yes | ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager "platforms;android-28" "build-tools;28.0.3"
 
-      - name: Patch, Compile and Package APK
+      - name: Inspect and Build 820a Directory
         run: |
           set -e
-          # 用 API 34 编译 Java（解决第 432/433 行 cannot find symbol）
-          COMPILE_JAR="${ANDROID_HOME}/platforms/android-34/android.jar"
-          # 用 API 28 打包资源（确保小鹏 P7 820A Android 9 完美解析，不报 Failed to parse）
-          PACKAGE_JAR="${ANDROID_HOME}/platforms/android-28/android.jar"
+          cd 820a
+          echo "=== 820a 目录内容 ==="
+          ls -la
+
+          # 情况 A：如果 820a 目录下包含完整的 Gradle 工程
+          if [ -f "gradlew" ]; then
+            echo "发现 Gradle 工程，使用 gradlew 编译..."
+            chmod +x gradlew
+            ./gradlew assembleDebug
+            FOUND_APK=$(find . -name "*.apk" | head -n 1)
+            cp "$FOUND_APK" ../P7_ViewAssist_True_820A.apk
+            exit 0
+          fi
+
+          # 情况 B：如果 820a 目录下是原生 AndroidManifest.xml + src + res 结构
+          ANDROID_JAR="${ANDROID_HOME}/platforms/android-28/android.jar"
           BUILD_TOOLS="${ANDROID_HOME}/build-tools/28.0.3"
-
-          # 移除 Android 9 系统解析器不认识的 foregroundServiceType 属性
-          sed -i 's/android:foregroundServiceType="[^"]*"//g' AndroidManifest.xml
-
-          # 确保 minSdkVersion 兼容 Android 9 (API 28)
-          sed -i 's/android:minSdkVersion="[0-9]*"/android:minSdkVersion="26"/g' AndroidManifest.xml
 
           mkdir -p build/gen build/obj build/apk
 
-          # 1. 生成资源索引 R.java（基于 API 28，确保无高版本资源标签污染）
+          # 1. 编译资源
           "$BUILD_TOOLS/aapt" package -f -m \
             -J build/gen \
             -M AndroidManifest.xml \
             -S res \
-            -I "$PACKAGE_JAR"
+            -I "$ANDROID_JAR"
 
-          # 2. 编译 Java 源码（使用 API 34 android.jar 识别高版本常量，输出 Java 8 字节码）
+          # 2. 编译 Java 源码（自动兼容 Java 8 字节码）
           find src build/gen -name "*.java" > sources.txt
           LIBS=$(find . -name "*.jar" | tr '\n' ':')
           javac -encoding UTF-8 -source 1.8 -target 1.8 \
-            -cp "$COMPILE_JAR:$LIBS" \
+            -cp "$ANDROID_JAR:$LIBS" \
             -d build/obj @sources.txt
 
           # 3. 转换为 Dalvik 字节码 (classes.dex)
           CLASS_FILES=$(find build/obj -name "*.class")
           if [ -n "$LIBS" ]; then
             JAR_FILES=$(find . -name "*.jar")
-            "$BUILD_TOOLS/d8" --min-api 26 --lib "$COMPILE_JAR" --output build/apk $CLASS_FILES $JAR_FILES
+            "$BUILD_TOOLS/d8" --min-api 26 --lib "$ANDROID_JAR" --output build/apk $CLASS_FILES $JAR_FILES
           else
-            "$BUILD_TOOLS/d8" --min-api 26 --lib "$COMPILE_JAR" --output build/apk $CLASS_FILES
+            "$BUILD_TOOLS/d8" --min-api 26 --lib "$ANDROID_JAR" --output build/apk $CLASS_FILES
           fi
 
-          # 4. 使用 Android 9 的 aapt 打包 APK 并植入 classes.dex
+          # 4. 打包 APK 并写入 classes.dex
           "$BUILD_TOOLS/aapt" package -f \
             -M AndroidManifest.xml \
             -S res \
-            -I "$PACKAGE_JAR" \
+            -I "$ANDROID_JAR" \
             -F build/apk/unsigned.apk
           cd build/apk && zip -u unsigned.apk classes.dex && cd ../..
 
-          # 5. 对齐并生成 V1+V2 双重签名（Android 9 车机必需）
+          # 5. 对齐并使用 V1+V2 双重签名
           "$BUILD_TOOLS/zipalign" -f -p 4 build/apk/unsigned.apk build/apk/aligned.apk
           keytool -genkey -v -keystore debug.keystore -storepass android \
             -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
             -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           "$BUILD_TOOLS/apksigner" sign --v1-signing-enabled true --v2-signing-enabled true \
             --ks debug.keystore --ks-pass pass:android \
-            --out P7_ViewAssist_820A_Final.apk build/apk/aligned.apk
+            --out ../P7_ViewAssist_True_820A.apk build/apk/aligned.apk
 
-          echo "=== 最终打包成功！验证包信息 ==="
-          "$BUILD_TOOLS/aapt" dump badging P7_ViewAssist_820A_Final.apk | head -n 15
-          ls -lh P7_ViewAssist_820A_Final.apk
+          echo "=== 820A 专属版打包成功！ ==="
+          ls -lh ../P7_ViewAssist_True_820A.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: P7-ViewAssist-820A-Final
-          path: P7_ViewAssist_820A_Final.apk
+          name: P7-ViewAssist-True-820A
+          path: P7_ViewAssist_True_820A.apk

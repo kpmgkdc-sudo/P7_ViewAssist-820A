@@ -1,4 +1,4 @@
-name: Build Raw Android APK
+name: Build Compatible APK for 820A
 
 on:
   workflow_dispatch:
@@ -16,39 +16,45 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      - name: Install Android 9 (API 28) SDK
+        run: |
+          yes | ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager "platforms;android-28" "build-tools;28.0.3"
+
       - name: Compile and Package APK
         run: |
           set -e
-          PLATFORM_DIR=$(ls -d ${ANDROID_HOME}/platforms/android-* | sort -V | tail -n 1)
-          BUILD_TOOLS=$(ls -d ${ANDROID_HOME}/build-tools/* | sort -V | tail -n 1)
-          ANDROID_JAR="$PLATFORM_DIR/android.jar"
+          ANDROID_JAR="${ANDROID_HOME}/platforms/android-28/android.jar"
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/28.0.3"
+
+          echo "=== 检查 AndroidManifest.xml ==="
+          cat AndroidManifest.xml
 
           mkdir -p build/gen build/obj build/apk
 
-          # 1. 编译资源并生成 R.java
+          # 1. 使用 API 28 的 aapt 编译资源
           "$BUILD_TOOLS/aapt" package -f -m \
             -J build/gen \
             -M AndroidManifest.xml \
             -S res \
             -I "$ANDROID_JAR"
 
-          # 2. 编译 Java 源码（保持兼容 Java 8 目标字节码）
+          # 2. 编译 Java 源码（严格输出 Java 8 字节码）
           find src build/gen -name "*.java" > sources.txt
           LIBS=$(find . -name "*.jar" | tr '\n' ':')
           javac -encoding UTF-8 -source 1.8 -target 1.8 \
             -cp "$ANDROID_JAR:$LIBS" \
             -d build/obj @sources.txt
 
-          # 3. 转换为 Dalvik 字节码 (classes.dex)
+          # 3. 转换为兼容 Android 9 的 classes.dex（指定 min-api 26）
           CLASS_FILES=$(find build/obj -name "*.class")
           if [ -n "$LIBS" ]; then
             JAR_FILES=$(find . -name "*.jar")
-            "$BUILD_TOOLS/d8" --lib "$ANDROID_JAR" --output build/apk $CLASS_FILES $JAR_FILES
+            "$BUILD_TOOLS/d8" --min-api 26 --lib "$ANDROID_JAR" --output build/apk $CLASS_FILES $JAR_FILES
           else
-            "$BUILD_TOOLS/d8" --lib "$ANDROID_JAR" --output build/apk $CLASS_FILES
+            "$BUILD_TOOLS/d8" --min-api 26 --lib "$ANDROID_JAR" --output build/apk $CLASS_FILES
           fi
 
-          # 4. 打包未签名 APK 并添加 classes.dex
+          # 4. 打包并写入 classes.dex
           "$BUILD_TOOLS/aapt" package -f \
             -M AndroidManifest.xml \
             -S res \
@@ -56,19 +62,20 @@ jobs:
             -F build/apk/unsigned.apk
           cd build/apk && zip -u unsigned.apk classes.dex && cd ../..
 
-          # 5. 字节对齐并签名
+          # 5. 对齐并使用 V1+V2 双重签名（老款 Android 9 车机必须开启 V1 签名）
           "$BUILD_TOOLS/zipalign" -f -p 4 build/apk/unsigned.apk build/apk/aligned.apk
           keytool -genkey -v -keystore debug.keystore -storepass android \
             -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
             -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          "$BUILD_TOOLS/apksigner" sign --ks debug.keystore --ks-pass pass:android \
-            --out P7_ViewAssist_820A.apk build/apk/aligned.apk
+          "$BUILD_TOOLS/apksigner" sign --v1-signing-enabled true --v2-signing-enabled true \
+            --ks debug.keystore --ks-pass pass:android \
+            --out P7_ViewAssist_820A_API28.apk build/apk/aligned.apk
 
-          echo "=== 打包成功！ ==="
-          ls -lh P7_ViewAssist_820A.apk
+          # 6. 验证生成的 APK 包信息
+          "$BUILD_TOOLS/aapt" dump badging P7_ViewAssist_820A_API28.apk | head -n 15
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: P7-ViewAssist-820A-APK
-          path: P7_ViewAssist_820A.apk
+          name: P7-ViewAssist-820A-API28
+          path: P7_ViewAssist_820A_API28.apk
